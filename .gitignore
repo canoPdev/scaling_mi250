@@ -1,0 +1,24 @@
+# canoP studio: the versioned files of the campaign (README.md). Not versioned: the outputs, the
+# logs, canoP_physics/ of the runs (copied from this repository at their launch), the caches
+*
+!/.gitignore
+!/README.md
+!/project.py
+!/analysis.py
+!/signac.rc
+!/signac_project_document.json
+!/.signac/
+!/.signac/config
+!/templates/
+!/templates/**
+!/physics/
+!/physics/**
+!/workspace/
+!/workspace/*/
+!/workspace/*/*.ini
+!/workspace/*/canoP_view.py
+!/workspace/*/canoP_fields.py
+!/workspace/*/signac_statepoint.json
+!/workspace/*/signac_job_document.json
+__pycache__/
+*.pyc
