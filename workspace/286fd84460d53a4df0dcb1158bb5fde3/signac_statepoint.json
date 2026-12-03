@@ -1,0 +1,1 @@
+{"amr": {"ntree_x": 4, "ntree_y": 4, "ntree_z": 4}, "simulation": {"nstepmax": 1000}, "launch": {"nprocs": 64, "nodes": 8, "time": "00:20:00"}}
