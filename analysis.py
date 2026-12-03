@@ -64,13 +64,14 @@ def _run(path):
         trees = [cp.getint("amr", "ntree_" + d, fallback=1) for d in "xyz"]
         level = cp.getint("amr", "min_refine")
         steps = cp.getint("simulation", "nstepmax")
+        order = cp.getint("simulation", "time_order", fallback=1)
     except (ValueError, configparser.Error):
         return None
     n = int(launch.get("nprocs", 1) or 1)
     run = {"id": os.path.basename(path)[:8], "N": n,
            "nodes": int(launch.get("nodes") or -(-n // GCD_PER_NODE)),
            "trees": "%dx%dx%d" % tuple(trees), "cells": trees[0] * trees[1] * trees[2] * 8 ** level,
-           "steps": steps, "T": None, "mcups": None, "jit": 0, "state": "queued"}
+           "steps": steps, "order": order, "T": None, "mcups": None, "jit": 0, "state": "queued"}
     try:
         with open(os.path.join(path, "canoP.log"), encoding="utf-8", errors="replace") as fd:
             log = fd.read()
@@ -101,7 +102,8 @@ def _human(cells):
 
 
 def _series(runs):
-    """Strong series (same total cells) and weak series (same cells per GCD), with several N each."""
+    """Strong series (same total cells) and weak series (same cells per GCD), with several N each,
+    for each time order (simulation.time_order 1 and 2 are separate series)."""
     done = [r for r in runs if r["T"] is not None]
 
     def grouped(key):
@@ -110,16 +112,18 @@ def _series(runs):
             by.setdefault(key(r), {}).setdefault(r["N"], r)  # one run per N
         return [(size, [per_n[n] for n in sorted(per_n)]) for size, per_n in sorted(by.items()) if len(per_n) > 1]
 
-    strong = grouped(lambda r: r["cells"])
+    strong = grouped(lambda r: (r["order"], r["cells"]))
     in_strong = {r["id"] for _, rows in strong for r in rows}
     groups = []
     # a weak series has runs of its own: otherwise it is only points of strong series that happen
     # to have the same load per GCD (e.g. 16.8 M on 8 GCDs and 134 M on 64)
-    for size, rows in grouped(lambda r: r["cells"] // r["N"]):
+    for (order, size), rows in grouped(lambda r: (r["order"], r["cells"] // r["N"])):
         if any(r["id"] not in in_strong for r in rows):
-            groups.append({"kind": "weak", "name": "Weak: %s cells per GCD" % _human(size), "runs": rows})
-    for size, rows in strong:
-        groups.append({"kind": "strong", "name": "Strong: %s cells" % _human(size), "runs": rows})
+            groups.append({"kind": "weak", "order": order, "runs": rows,
+                           "name": "RK%d, weak: %s cells per GCD" % (order, _human(size))})
+    for (order, size), rows in strong:
+        groups.append({"kind": "strong", "order": order, "runs": rows,
+                       "name": "RK%d, strong: %s cells" % (order, _human(size))})
     return groups
 
 
@@ -153,7 +157,7 @@ def _figure(tables):
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 4), dpi=100)
     for t in tables:
         ns = [l["N"] for l in t["lines"]]
-        style = "o-" if t["kind"] == "weak" else "s--"
+        style = ("o" if t["kind"] == "weak" else "s") + ("-" if t["order"] == 2 else ":")
         a1.plot(ns, [l["_eff"] for l in t["lines"]], style, label=t["name"])
         a2.plot(ns, [l["_step"] for l in t["lines"]], style, label=t["name"])
     a1.axhline(1.0, color="0.6", lw=0.8)
@@ -177,19 +181,20 @@ def _figure(tables):
 def analyse(points, x, y):
     """Read the runs, build the series, their tables and the figure (points of the studio unused)."""
     runs = _runs()
-    single = [r for r in runs if r["N"] == 1 and r["T"] is not None]
-    cell_time = None  # compute time of one cell per step on one GCD (s)
-    if single:
-        r = min(single, key=lambda r: r["T"] / r["steps"] / r["cells"])
-        cell_time = r["T"] / r["steps"] / r["cells"]
-    tables = [{"kind": g["kind"], "name": g["name"], "lines": _table(g, cell_time)} for g in _series(runs)]
+    cell_time = {}  # compute time of one cell per step on one GCD (s), for each time order
+    for r in runs:
+        if r["N"] == 1 and r["T"] is not None:
+            t = r["T"] / r["steps"] / r["cells"]
+            cell_time[r["order"]] = min(t, cell_time.get(r["order"], t))
+    tables = [{"kind": g["kind"], "order": g["order"], "name": g["name"],
+               "lines": _table(g, cell_time.get(g["order"]))} for g in _series(runs)]
     pending = [{"run": r["id"], "N": r["N"], "trees": r["trees"], "state": r["state"]}
                for r in runs if r["T"] is None]
     jit = [r["id"] for r in runs if r["jit"]]
     summary = "%d runs, %d finished." % (len(runs), sum(1 for r in runs if r["T"] is not None))
-    if cell_time is not None:
-        summary += " " + "1 GCD: %.0f Mcell-updates/s (%.2f ns per cell and step)." % (
-            1e-6 / cell_time, 1e9 * cell_time)
+    for order in sorted(cell_time):
+        summary += " " + "RK%d on 1 GCD: %.0f Mcell-updates/s (%.2f ns per cell and step)." % (
+            order, 1e-6 / cell_time[order], 1e9 * cell_time[order])
     if jit:
         summary += " " + "pykokkos compilation included in the time of: %s." % ", ".join(jit)
     try:
